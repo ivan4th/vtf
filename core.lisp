@@ -14,6 +14,14 @@
   "Set to true to skip fixture teardown")
 (defvar *redirect-test-output* t
   "Set to true to only show *standard-output* of failed test cases")
+(defvar *on-failure* nil
+  "Set to :DEBUG to enter the debugger at the first failure of a test case,
+  with the state of the test still there. See RUN-TESTS")
+(defvar *failure-debug-io* nil
+  "The *DEBUG-IO* for that debugger: during a test case *DEBUG-IO* itself is
+  redirected")
+(defvar *debugger-lock* (bt:make-lock "vtf debugger")
+  "Only one worker thread is in the debugger at a time")
 
 ;;; PROTOCOL
 
@@ -191,6 +199,9 @@
           :initarg :cause
           :type (or condition string null)
           :initform nil))
+  (:report (lambda (condition stream)
+             (format stream "~a: ~s~@[~%~a~]"
+                     (kind condition) (name condition) (cause condition))))
   (:documentation "Condition used to signal failed test"))
 
 (defmethod condition-result ((condition check-failed))
@@ -246,23 +257,45 @@
     (when teardown-p
       (teardown fixture))))
 
+(defun debug-failure (condition)
+  "Enter the debugger if *ON-FAILURE* asks for it. Return when the user goes on."
+  (when (eq :debug *on-failure*)
+    (bt:with-lock-held (*debugger-lock*)
+      (let ((*debug-io* *failure-debug-io*)
+            ;; the user can run tests from the debugger
+            (*debugger-lock* (bt:make-lock "vtf debugger")))
+        (with-simple-restart (continue "Go on with the tests.")
+          (invoke-debugger condition))))))
+
 (defmethod run-fixture-test-case ((fixture t) (test-case test-case) teardown-p debug-p)
   (let ((*current-test-case* test-case)
+        (*failure-debug-io* (or *failure-debug-io* *debug-io*))
         (pass-p t)
-        (need-to-signal t))
-    (flet ((run ()
-             (handler-bind ((check-failed
-                             #'(lambda (c)
-                                 (unless (handled-p c)
-                                   (setf pass-p nil)
-                                   (when (eq (name test-case) (name c))
-                                     (setf need-to-signal nil)))))
-                            (check-passed
-                             #'(lambda (c)
-                                 (unless (handled-p c)
-                                   (when (eq (name test-case) (name c))
-                                     (setf need-to-signal nil))))))
-               (invoke-test-case-outer fixture test-case teardown-p))))
+        (need-to-signal t)
+        (stopped-p nil))
+    (labels ((stop (condition)
+               (unless stopped-p
+                 (setf stopped-p t)
+                 (debug-failure condition)))
+             (run ()
+               (handler-bind ((error
+                               #'(lambda (c)
+                                   ;; with DEBUG-P it gets to the debugger anyway
+                                   (unless debug-p
+                                     (stop c))))
+                              (check-failed
+                               #'(lambda (c)
+                                   (unless (handled-p c)
+                                     (stop c)
+                                     (setf pass-p nil)
+                                     (when (eq (name test-case) (name c))
+                                       (setf need-to-signal nil)))))
+                              (check-passed
+                               #'(lambda (c)
+                                   (unless (handled-p c)
+                                     (when (eq (name test-case) (name c))
+                                       (setf need-to-signal nil))))))
+                 (invoke-test-case-outer fixture test-case teardown-p))))
       (if debug-p
           (run)
           (let ((out (make-string-output-stream)))
@@ -290,8 +323,9 @@
                           :name (name test-case)
                           :cause condition)))))))))
 
-(defmethod run-test-item ((test-case test-case))
-  "Execute the single TEST-CASE"
+(defun execute-test-case (test-case &optional (fixture-class (fixture-name test-case)))
+  "Run TEST-CASE with *FIXTURE*, or with a new object of FIXTURE-CLASS, if it
+  is not NIL. Return the list of the results"
   (let ((check-results '())
         (io *debug-io*))
     (handler-bind ((check-condition
@@ -303,12 +337,20 @@
                               (display-result result io))
                             (push result check-results))))))
       (let ((*fixture* (or *fixture*
-                           (when (fixture-name test-case)
-                             (make-instance (fixture-name test-case))))))
+                           (when fixture-class
+                             (make-instance fixture-class)))))
         (setf *last-fixture* *fixture*)
         (run-fixture-test-case *fixture* test-case (not *keep-fixture*)
                                *keep-fixture*)))
     (nreverse check-results)))
+
+(defvar *test-case-function* 'execute-test-case
+  "What RUN-TEST-ITEM does with a test case. Returns the list of results.
+  A parallel run puts functions of its own here")
+
+(defmethod run-test-item ((test-case test-case))
+  "Execute the single TEST-CASE"
+  (funcall *test-case-function* test-case))
 
 ;;; TEST LISTS
 
