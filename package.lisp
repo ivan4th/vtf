@@ -25,6 +25,10 @@
            #:invoke-test-case
            #:run-test-item
            #:run-tests
+           #:*around-threaded-test*
+           #:*inherited-variables*
+           #:*test-times*
+           #:not-in-threads
            #:*verbose-test-logging*
            #:logged-fixture
            #:expecting

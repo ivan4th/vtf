@@ -12,4 +12,5 @@
   :serial t
   :depends-on (:alexandria :vtf :vtf-xml :vtf-json)
   :components ((:file "test-package")
-               (:file "vtf-test")))
+               (:file "vtf-test")
+               (:file "vtf-parallel-test")))
