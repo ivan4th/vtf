@@ -68,6 +68,22 @@
       (is-true (search "[foobar] [baz42] abc 42" (princ-to-string c))
                "bad condition message: ~a" c))))
 
+(deftest/self test-signals
+  (flet ((failure (thunk)
+           ;; not with SIGNALS: a broken one can accept anything
+           (handler-case (progn (funcall thunk) nil)
+             (test-failure (c) (princ-to-string c)))))
+    (is (null (failure #'(lambda () (signals error (error "oops"))))))
+    (is-true (search "not signalled"
+                     (failure #'(lambda () (signals error (list 1))))))
+    (is-true (search "no error: 42"
+                     (failure #'(lambda ()
+                                  (signals (error "no error: ~d" 42) (list 1))))))
+    (is-true (search "not signalled"
+                     (failure #'(lambda () (signals error (return))))))
+    ;; another condition goes on
+    (is-true (search "abc" (failure #'(lambda () (signals warning (fail "abc"))))))))
+
 (with-alt-tests
   (define-fixture base-fixture ()
     ((seq :accessor seq :initform '()))))
