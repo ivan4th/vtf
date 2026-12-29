@@ -159,9 +159,9 @@
   additional message for the case of check failure. FMT and ARGS aren't
   evaluated unless the check fails."
   (destructuring-bind (condition &optional fmt &rest args) (ensure-list spec)
-    `(handler-case (progn
-                     (block nil ,@body)
-                     ,(expand-fail fmt args
-                                   "expected condition ~s not signalled"
-                                   `(quote ,condition)))
-       (,condition () nil))))
+    ;; the failure is an ERROR, too, so it must be outside the HANDLER-CASE
+    `(unless (handler-case (progn (block nil ,@body) nil)
+               (,condition () t))
+       ,(expand-fail fmt args
+                     "expected condition ~s not signalled"
+                     `(quote ,condition)))))
